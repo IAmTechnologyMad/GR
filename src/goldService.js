@@ -1,29 +1,98 @@
 const fs = require('fs');
 const config = require('./config');
 
-// ─── Fetch gold spot price (USD/oz) from Metals.live ──────────────────────
+const TROY_OZ_TO_GRAMS = 31.1035;
+
+// ─── Fetch gold spot price (USD/oz) from Yahoo Finance ────────────────────
 async function fetchGoldSpotUSD() {
-  const res = await fetch('https://api.metals.live/v1/spot/gold');
-  if (!res.ok) throw new Error(`Metals.live API error: ${res.status}`);
+  // Yahoo Finance endpoint for Gold Futures (GC=F)
+  const url =
+    'https://query1.finance.yahoo.com/v8/finance/chart/GC=F?interval=1d&range=1d';
+  const res = await fetch(url, {
+    headers: {
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+    },
+  });
+
+  if (!res.ok) {
+    // Fallback: try the v6 quote endpoint
+    return await fetchGoldSpotFallback();
+  }
+
   const data = await res.json();
-  // Returns array like [{ gold: 3045.12 }] or similar
+  const meta = data?.chart?.result?.[0]?.meta;
+  if (meta?.regularMarketPrice) {
+    return meta.regularMarketPrice;
+  }
+
+  return await fetchGoldSpotFallback();
+}
+
+// ─── Fallback: Yahoo Finance quote endpoint ───────────────────────────────
+async function fetchGoldSpotFallback() {
+  const url =
+    'https://query2.finance.yahoo.com/v6/finance/quote?symbols=GC=F';
+  const res = await fetch(url, {
+    headers: {
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+    },
+  });
+
+  if (!res.ok) {
+    // Second fallback: use metals.live
+    return await fetchGoldMetalsLive();
+  }
+
+  const data = await res.json();
+  const price = data?.quoteResponse?.result?.[0]?.regularMarketPrice;
+  if (price) return price;
+
+  return await fetchGoldMetalsLive();
+}
+
+// ─── Third fallback: Metals.live API ──────────────────────────────────────
+async function fetchGoldMetalsLive() {
+  const res = await fetch('https://api.metals.live/v1/spot/gold');
+  if (!res.ok) throw new Error(`All gold price APIs failed`);
+  const data = await res.json();
   if (Array.isArray(data) && data.length > 0) {
     return data[0].gold || data[0].price;
   }
-  throw new Error('Unexpected Metals.live response format');
+  throw new Error('All gold price APIs failed — unexpected format');
 }
 
 // ─── Fetch USD → INR exchange rate ────────────────────────────────────────
 async function fetchUSDtoINR() {
-  const res = await fetch('https://open.er-api.com/v6/latest/USD');
-  if (!res.ok) throw new Error(`Exchange rate API error: ${res.status}`);
-  const data = await res.json();
-  return data.rates.INR;
+  // Primary: open.er-api.com
+  try {
+    const res = await fetch('https://open.er-api.com/v6/latest/USD');
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.rates?.INR) return data.rates.INR;
+    }
+  } catch (e) {
+    console.warn('Primary exchange rate API failed:', e.message);
+  }
+
+  // Fallback: cdn.jsdelivr.net (Fawaz Ahmed's exchange rates)
+  try {
+    const res = await fetch(
+      'https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.json'
+    );
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.usd?.inr) return data.usd.inr;
+    }
+  } catch (e) {
+    console.warn('Fallback exchange rate API failed:', e.message);
+  }
+
+  throw new Error('All exchange rate APIs failed');
 }
 
 // ─── Get gold price in INR per gram ───────────────────────────────────────
-const TROY_OZ_TO_GRAMS = 31.1035;
-
 async function getGoldRateINR() {
   const [spotUSD, usdToInr] = await Promise.all([
     fetchGoldSpotUSD(),
@@ -34,8 +103,8 @@ async function getGoldRateINR() {
   const pricePerGramINR = pricePerOzINR / TROY_OZ_TO_GRAMS;
 
   return {
-    spotUSD,
-    usdToInr,
+    spotUSD: Math.round(spotUSD * 100) / 100,
+    usdToInr: Math.round(usdToInr * 100) / 100,
     pricePerOzINR: Math.round(pricePerOzINR * 100) / 100,
     pricePerGramINR: Math.round(pricePerGramINR * 100) / 100,
     timestamp: new Date().toISOString(),
