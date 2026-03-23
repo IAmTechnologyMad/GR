@@ -11,6 +11,15 @@ function initBot() {
   bot = new TelegramBot(config.botToken, { polling: true });
   console.log('🤖 Telegram bot started (polling mode)');
 
+  // Handle polling errors gracefully (e.g. 409 conflict on redeploy)
+  bot.on('polling_error', (err) => {
+    if (err.code === 'ETELEGRAM' && err.message.includes('409')) {
+      console.warn('⚠️  Polling conflict — another instance may be running. Retrying...');
+    } else {
+      console.error('Polling error:', err.message);
+    }
+  });
+
   // ─── /start ─────────────────────────────────────────────────────────
   bot.onText(/\/start/, (msg) => {
     const chatId = msg.chat.id;
@@ -62,8 +71,8 @@ Welcome! I track gold prices and your investment.
         { parse_mode: 'Markdown' }
       );
     } catch (err) {
-      console.error('Rate fetch error:', err.message);
-      bot.sendMessage(chatId, '❌ Failed to fetch gold rate. Please try again later.');
+      console.error('Rate fetch error:', err.stack || err.message);
+      bot.sendMessage(chatId, `❌ Failed to fetch gold rate.\n\n_Error: ${err.message}_`, { parse_mode: 'Markdown' });
     }
   });
 
@@ -76,8 +85,8 @@ Welcome! I track gold prices and your investment.
       const portfolio = calculatePortfolio(rate.pricePerGramINR);
       bot.sendMessage(chatId, formatPortfolioMessage(portfolio), { parse_mode: 'Markdown' });
     } catch (err) {
-      console.error('Portfolio error:', err.message);
-      bot.sendMessage(chatId, '❌ Failed to calculate portfolio. Try again later.');
+      console.error('Portfolio error:', err.stack || err.message);
+      bot.sendMessage(chatId, `❌ Failed to calculate portfolio.\n\n_Error: ${err.message}_`, { parse_mode: 'Markdown' });
     }
   });
 
@@ -139,5 +148,22 @@ function sendMessage(text) {
     return bot.sendMessage(config.chatId, text, { parse_mode: 'Markdown' });
   }
 }
+
+// ─── Graceful shutdown (prevents 409 conflict on Render redeploy) ─────────
+function shutdown(signal) {
+  console.log(`\n🛑 Received ${signal}. Stopping bot...`);
+  if (bot) {
+    bot.stopPolling()
+      .then(() => {
+        console.log('✅ Bot polling stopped cleanly.');
+        process.exit(0);
+      })
+      .catch(() => process.exit(0));
+  } else {
+    process.exit(0);
+  }
+}
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
 
 module.exports = { initBot, sendMessage };
